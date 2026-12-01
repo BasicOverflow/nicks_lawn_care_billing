@@ -11,7 +11,8 @@ from pathlib import Path
 from .prompts import TABLE_JSON_SCHEMA
 
 # Phone photos are huge; shrink before upload while keeping handwriting readable.
-MAX_IMAGE_EDGE = int(os.environ.get("NINI_IMAGE_EDGE", "4096"))
+# Ablation on IMG_4196: edge 5600 beat 4096 on day recall for gpt-5.4-mini.
+MAX_IMAGE_EDGE = int(os.environ.get("NINI_IMAGE_EDGE", "5600"))
 MAX_VL_PIXELS = int(os.environ.get("NINI_MAX_PIXELS", "16_000_000"))
 
 

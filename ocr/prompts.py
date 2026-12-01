@@ -34,6 +34,23 @@ TABLE_JSON_SCHEMA = {
 }
 
 
+READING_ORDER_SCHEMA = {
+    "type": "object",
+    "additionalProperties": True,
+    "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+    "required": ["names"],
+}
+
+WORK_NAME_PROMPT = """
+Read this photographed work-completed sheet from top to bottom, the way the rows were written.
+List a client name only when that row has work written in the work cell: a day, a hedge mark, or a job note.
+Skip the name when the work cell is empty. A printed name with nothing beside it is not work completed.
+Do not alphabetize. Use the name as written, usually LAST, First. One entry per row that has work.
+Do not include days, prices, addresses, or phone numbers.
+Return JSON {"names": ["name 1", "name 2"]}.
+""".strip()
+
+
 def full_work_sheet_prompt(
     columns: list[str] | None = None,
     knowledge_names: list[str] | None = None,

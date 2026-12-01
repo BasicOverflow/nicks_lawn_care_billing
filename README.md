@@ -101,10 +101,12 @@ details are typed on the Data page. OCR sends each photo to OpenAI with
 `detail=original`, high verbosity, and structured JSON for the review table.
 An optional gap pass asks again for known roster names still missing a work row.
 
-The OCR benches score `ground_truth/work_completed/` only.
+Defaults from ablation on `IMG_4196` (fair score = gold rows that have work days):
+`gpt-5.4-mini` + long-edge **5600** + full-page strategy ≈ **100% client / 96% day** in ~50s.
+`gpt-5.4` full page hit **100%/100%** but ~4 minutes. Half-page crops hurt day recall.
 
 ```powershell
-py -3 scripts\bench_guided_ocr.py
+py -3 scripts\bench_ocr_ablation.py
 ```
 
 ```python
@@ -112,4 +114,4 @@ import ocr
 sheet = ocr.extract_sheet("photo.jpg", sheet_kind="work")
 ```
 
-Model default: `gpt-5.4-mini` (`OPENAI_OCR_MODEL`).
+Model default: `gpt-5.4-mini` (`OPENAI_OCR_MODEL`). Image edge: `NINI_IMAGE_EDGE=5600`.

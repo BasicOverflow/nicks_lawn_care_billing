@@ -21,7 +21,7 @@ def _ensure_env() -> None:
 
     root = Path(__file__).resolve().parents[1]
     load_dotenv(root / ".env")
-    os.environ.setdefault("NINI_IMAGE_EDGE", "4096")
+    os.environ.setdefault("NINI_IMAGE_EDGE", "5600")
 
 
 def _load_knowledge_records(sheet_kind: str = "work") -> list[dict]:
@@ -47,8 +47,10 @@ def extract_sheet(
     wave_workers: int | None = None,
     model_id: str | None = None,
     model_cfg: dict | None = None,
+    strategy: str | None = None,
+    max_edge: int | None = None,
 ) -> dict:
-    """Knowledge-guided OCR: one full-page extract, optional gap pass."""
+    """Knowledge-guided OCR: strategy selectable (full / names_then_cells / halves)."""
     _ = (max_passes, chunk_size, wave_workers)
     _ensure_env()
     from .guided import extract_guided
@@ -76,6 +78,8 @@ def extract_sheet(
         knowledge_records=records,
         sheet_kind=sheet_kind,
         fx_id=path.stem,
+        strategy=strategy,
+        max_edge=max_edge,
     )
     obj.pop("_guided_meta", None)
     return obj
