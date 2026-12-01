@@ -117,6 +117,31 @@ def test_bill_face_uses_this_months_name_email_and_delivery():
     assert delivery_channel(plain) == "email"
 
 
+def test_generate_drops_orphan_bills_without_work(store, blobs):
+    keep = store.upsert_client(
+        None, name="SMITH, Mary", email="mary@example.com", mow_price=40, address="1 Main",
+    )
+    gone = store.upsert_client(
+        None, name="GONE, Pat", email="gone@example.com", mow_price=30, address="2 Side",
+    )
+    store.add_work_item(
+        None, client_id=keep, month="2026-11", description="Mowing 2", amount=40, day_or_note="2",
+    )
+    store.add_work_item(
+        None, client_id=gone, month="2026-11", description="Mowing 9", amount=30, day_or_note="9",
+    )
+    generate_month_bills(store, "2026-11")
+    assert {b["client_id"] for b in store.bills_for_month(store, "2026-11")} == {keep, gone}
+    store.work_items = {
+        wid: row for wid, row in store.work_items.items()
+        if not (row["month"] == "2026-11" and int(row["client_id"]) == gone)
+    }
+    generate_month_bills(store, "2026-11")
+    left = store.bills_for_month(store, "2026-11")
+    assert [b["client_id"] for b in left] == [keep]
+    assert any(key.endswith("GONE,_Pat.pdf") or "GONE" in key for key in blobs.deleted)
+
+
 def test_apply_bill_face_month_only_vs_roster(store, blobs):
     cid = store.upsert_client(
         None, name="SMITH, Mary", email="mary@example.com", mow_price=40, address="1 Main",

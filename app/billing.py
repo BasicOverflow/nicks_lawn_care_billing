@@ -650,7 +650,12 @@ def _retarget_month_clients(conn, month: str) -> None:
 
 
 def generate_month_bills(conn, month: str) -> list[dict]:
-    """Create PDFs for each client with work in month; upload to S3; save bill rows."""
+    """Create PDFs for each client with work in month; upload to S3; save bill rows.
+
+    Rebuilds sourced work from the newest matching Step 2 sheet first. Old bill
+    rows for clients who no longer have work this month are removed so stale
+    PDFs (for example October work wrongly dated as November) cannot linger.
+    """
     from . import db
 
     from .knowledge import rebuild_month_from_review
@@ -669,6 +674,13 @@ def generate_month_bills(conn, month: str) -> list[dict]:
         cid = int(r["client_id"])
         by_client[cid].append(dict(r))
         meta[cid] = r
+    keep_ids = set(by_client)
+    orphan_keys: list[str] = []
+    for bill in db.bills_for_month(conn, month):
+        cid = int(bill["client_id"])
+        if cid in keep_ids:
+            continue
+        orphan_keys.extend(db.delete_client_month(conn, month, cid))
     out = []
     for cid, lines in by_client.items():
         m = meta[cid]
@@ -692,6 +704,11 @@ def generate_month_bills(conn, month: str) -> list[dict]:
         bid = db.upsert_bill(conn, month=month, client_id=cid, s3_key=key)
         out.append({"bill_id": bid, "client_id": cid, "client_name": shown,
                     "email": m.get("email"), "s3_key": key})
+    for key in orphan_keys:
+        try:
+            storage.delete_key(key)
+        except Exception:
+            pass
     return out
 
 
