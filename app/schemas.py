@@ -67,6 +67,13 @@ class CommitJob(BaseModel):
         default_factory=list,
         description="Filled-in details for names that are not on the client list.",
     )
+    confirm_month_mismatch: bool = Field(
+        False,
+        description=(
+            "Set true to store anyway when the sheet title names a different "
+            "month than `month`."
+        ),
+    )
 
 
 class TypedClient(BaseModel):
@@ -87,27 +94,6 @@ class ClientRoster(BaseModel):
     """The typed client list: names, contact, mowing prices, and hedge prices."""
 
     clients: list[TypedClient] = Field(default_factory=list)
-
-
-class ChatTurn(BaseModel):
-    """One earlier message in the data chat."""
-
-    role: str = Field(..., description="user or assistant.")
-    content: str = Field("", description="Message text.")
-
-
-class ChatRequest(BaseModel):
-    """Question or edit sent to the data chat."""
-
-    message: str = Field("", description="What to ask or change.")
-    question: str | None = Field(
-        None,
-        description="Same as message. Older clients send this name instead.",
-    )
-    history: list[ChatTurn] = Field(
-        default_factory=list,
-        description="Earlier turns. The new message is not included.",
-    )
 
 
 class GenerateBills(BaseModel):
@@ -253,11 +239,11 @@ class ProgressView(BaseModel):
 
 
 class ModelStatus(BaseModel):
-    """Whether the vision model route is up on ray-hive."""
+    """Whether OpenAI OCR is configured."""
 
-    id: str = Field("qwen25-vl-3b", description="ray-hive model id. Always Qwen2.5-VL-3B.")
-    up: bool = Field(..., description="True when the model answers a short chat ping.")
-    base_url: str = Field("", description="OpenAI-compatible base for that model.")
+    id: str = Field("gpt-5.4-mini", description="OpenAI vision model id.")
+    up: bool = Field(..., description="True when OPENAI_API_KEY is set.")
+    base_url: str = Field("", description="OpenAI API base URL.")
 
 
 class AcceptedJob(BaseModel):

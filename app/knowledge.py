@@ -12,6 +12,22 @@ from . import db
 from ocr.work_marks import parse_work_marks
 
 
+_MONTH_NAME_TO_NUM = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
+
+
 def extract_has_rows(extract) -> bool:
     if isinstance(extract, str):
         try:
@@ -25,11 +41,33 @@ def extract_has_rows(extract) -> bool:
     return False
 
 
+def extract_title_month(extract) -> str | None:
+    """YYYY-MM from a sheet title like ``NOVEMBER 2026 WORK COMPLETED``."""
+    if isinstance(extract, str):
+        try:
+            extract = json.loads(extract)
+        except Exception:
+            return None
+    title = str((extract or {}).get("title") or "").lower()
+    if not title:
+        return None
+    year_m = re.search(r"(20\d{2})", title)
+    if not year_m:
+        return None
+    for name, num in _MONTH_NAME_TO_NUM.items():
+        if re.search(rf"\b{name}\b", title):
+            return f"{year_m.group(1)}-{num:02d}"
+    return None
+
+
 def pick_editable_job(jobs: list[dict], month: str | None = None) -> dict | None:
-    """Newest unsent OCR, else the latest stored sheet for ``month``."""
+    """Newest unsent OCR, else the latest stored sheet for ``month``.
+
+    When ``month`` is set, prefer sheets whose OCR title matches that month so an
+    October sheet wrongly tagged as November cannot hide the November upload.
+    """
     month = (month or "").strip() or None
-    chosen = None
-    chosen_stamp = ""
+    candidates: list[dict] = []
     for job in jobs:
         status = str(job.get("status") or "")
         job_month = str(job.get("month") or "")
@@ -42,6 +80,20 @@ def pick_editable_job(jobs: list[dict], month: str | None = None) -> dict | None
             extract = job.get("extract")
         if not extract_has_rows(extract):
             continue
+        candidates.append(job)
+    if not candidates:
+        return None
+    if month:
+        titled = [
+            job
+            for job in candidates
+            if extract_title_month(job.get("extract_json") or job.get("extract")) == month
+        ]
+        if titled:
+            candidates = titled
+    chosen = None
+    chosen_stamp = ""
+    for job in candidates:
         stamp = str(job.get("updated_at") or "")
         if chosen is None or stamp > chosen_stamp:
             chosen = job
@@ -442,24 +494,51 @@ def confirm_extract(
     return {"written": clients, "lines": lines, "month": month, "conflicts": []}
 
 
+def job_matches_billing_month(job: dict, month: str) -> bool:
+    """True when a stored job belongs in ``month`` for rebuild/generate.
+
+    Prefer the OCR title month when present so a mistagged October sheet does
+    not get replayed into November work.
+    """
+    month = (month or "").strip()
+    if not month:
+        return False
+    if str(job.get("month") or "") != month:
+        return False
+    extract = job.get("extract_json")
+    if extract is None:
+        extract = job.get("extract")
+    titled = extract_title_month(extract)
+    if titled is None:
+        return True
+    return titled == month
+
+
 def rebuild_month_from_review(conn, month: str) -> dict | None:
     """Rebuild sourced work from the saved Step 2 table. Does not clear the review.
 
     Newest stored extract for the month is the source of truth, including draft
     edits saved after the last Send. Hand-typed work (no upload id) stays.
+    Jobs whose OCR title names a different month are skipped.
     """
     month = (month or "").strip()
     if not month:
         return None
     jobs = [
         job for job in db.list_editable_jobs(conn)
-        if str(job.get("month") or "") == month and str(job.get("status") or "") == "stored"
+        if str(job.get("status") or "") == "stored" and job_matches_billing_month(job, month)
     ]
     if not jobs:
         return None
     db.delete_sourced_month_work(conn, month)
     jobs.sort(key=lambda job: str(job.get("updated_at") or ""))
-    total = {"written": 0, "lines": 0, "month": month, "conflicts": []}
+    total = {
+        "written": 0,
+        "lines": 0,
+        "month": month,
+        "conflicts": [],
+        "skipped_mistagged": 0,
+    }
     rebuilt_any = False
     for job in jobs:
         extract = job.get("extract_json")

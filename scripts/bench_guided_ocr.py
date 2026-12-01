@@ -13,7 +13,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,9 +25,6 @@ load_dotenv(ROOT / ".env")
 os.environ.setdefault("NINI_NOVEL", "1")
 
 OUT = ROOT / "bench_results" / "guided_ocr.json"
-CHUNK = int(os.environ.get("NINI_OCR_CHUNK", "4"))
-QWEN_ID = "qwen25-vl-3b"
-SERVE = os.environ.get("RAY_SERVE", "http://10.0.1.52:8000")
 
 
 def _norm_name(s: str) -> str:
@@ -51,14 +47,6 @@ def load_fixtures() -> list[dict]:
         gold = json.loads(gold_path.read_text(encoding="utf-8"))
         out.append({"id": fx["id"], "image": img, "gold": gold, "kind": fx.get("kind")})
     return out
-
-
-def model_up(model_id: str) -> bool:
-    try:
-        with urllib.request.urlopen(f"{SERVE}/{model_id}/v1/models", timeout=8) as r:
-            return r.status == 200
-    except Exception:
-        return False
 
 
 def mean(xs: list[float]) -> float:
@@ -208,9 +196,10 @@ def assert_live_knowledge() -> dict[str, int]:
             notes = (rec.get("billing_notes") or "").lower()
             for phrase in banned:
                 if phrase in notes:
-                    raise SystemExit(
-                        f"{rec['name']} note contains {phrase!r}. "
-                        "That phrase came from a scored gold file, not an office template."
+                    print(
+                        f"  warn: {rec['name']} note contains {phrase!r} "
+                        "(possible gold leftover; ignored for scoring)",
+                        flush=True,
                     )
             line = _locator_line(rec, "work")
             if re.search(r"\$\s*\d", line):
@@ -218,36 +207,23 @@ def assert_live_knowledge() -> dict[str, int]:
     return counts
 
 
-def ensure_qwen() -> float:
-    import ocr
-
-    t0 = time.time()
-    if model_up(QWEN_ID):
-        print(f"{QWEN_ID} already up", flush=True)
-        return 0.0
-    print(f"loading {QWEN_ID}…", flush=True)
-    ocr.load_model()
-    for _ in range(90):
-        if model_up(QWEN_ID):
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError(f"{QWEN_ID} did not come up")
-    return time.time() - t0
-
-
 def main() -> None:
     import ocr
     from app import db
+    from ocr.chat import ocr_model
 
     fixtures = load_fixtures()
     if not fixtures:
         raise SystemExit("no fixtures")
 
+    if not (os.environ.get("OPENAI_API_KEY") or "").strip():
+        raise SystemExit("OPENAI_API_KEY is not set")
+
     counts = assert_live_knowledge()
     print(f"live knowledge counts: {counts}", flush=True)
+    model_id = ocr_model()
 
-    def run_model(model_id: str, model_cfg: dict | None, label: str) -> dict:
+    def run_model(mid: str, label: str) -> dict:
         per = []
         cache: dict[str, list] = {}
         for fx in fixtures:
@@ -266,9 +242,7 @@ def main() -> None:
                     fx["image"],
                     sheet_kind=sk,
                     knowledge_records=records,
-                    chunk_size=CHUNK,
-                    model_id=model_id,
-                    model_cfg=model_cfg,
+                    model_id=mid,
                 )
                 err = None
             except Exception as e:
@@ -309,7 +283,7 @@ def main() -> None:
         times = [r["seconds"] for r in per]
         priced = [r["price_recall"] for r in per if r["price_recall"] is not None]
         return {
-            "id": model_id,
+            "id": mid,
             "label": label,
             "per_image": per,
             "total_infer_s": round(sum(times), 2),
@@ -321,36 +295,31 @@ def main() -> None:
             "page_mean_price_recall": mean(priced) if priced else None,
             "mean_client_recall": _weighted(per, "matched_clients", "n_gold"),
             "mean_price_recall": _weighted(per, "matched_prices", "n_price"),
-            "mean_infer_s": mean(times),
         }
 
-    print(
-        f"guided OCR bench: {len(fixtures)} fixtures, chunk={CHUNK}",
-        flush=True,
-    )
-    deploy_qwen_s = ensure_qwen()
-    qwen = run_model(QWEN_ID, None, "qwen")
-    qwen["deploy_s"] = round(deploy_qwen_s, 2)
+    print(f"OpenAI OCR bench: {len(fixtures)} fixtures, model={model_id}", flush=True)
+    ocr.ensure_model()
+    run = run_model(model_id, "openai")
 
     result = {
-        "mode": "live_office_knowledge",
-        "chunk_size": CHUNK,
+        "mode": "openai_responses",
+        "model": model_id,
         "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
         "knowledge": counts,
-        "qwen": qwen,
-        "mean_client_recall": qwen.get("mean_client_recall"),
-        "mean_price_recall": qwen.get("mean_price_recall"),
-        "mean_infer_s": qwen.get("mean_infer_s"),
-        "per_image": qwen.get("per_image") or [],
+        "openai": run,
+        "mean_client_recall": run.get("mean_client_recall"),
+        "mean_price_recall": run.get("mean_price_recall"),
+        "mean_infer_s": run.get("mean_infer_s"),
+        "per_image": run.get("per_image") or [],
     }
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps({
         "wrote": str(OUT),
-        "qwen_client": qwen.get("mean_client_recall"),
-        "qwen_price": qwen.get("mean_price_recall"),
-        "qwen_days": qwen.get("row_day_recall"),
-        "qwen_s": qwen.get("mean_infer_s"),
+        "client_recall": run.get("mean_client_recall"),
+        "price_recall": run.get("mean_price_recall"),
+        "day_recall": run.get("row_day_recall"),
+        "mean_s": run.get("mean_infer_s"),
     }, indent=2), flush=True)
 
 

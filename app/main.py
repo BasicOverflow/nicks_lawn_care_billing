@@ -1,8 +1,7 @@
 """HTTP app: static billing pages and the JSON API under /api.
 
-OpenAPI at /docs describes that API. Sheet OCR uses Qwen2.5-VL-3B on ray-hive
-(model id qwen25-vl-3b). This process only stores data, builds PDFs, and
-submits the model job.
+OpenAPI at /docs describes that API. Sheet OCR uses OpenAI gpt-5.4-mini
+(Responses API). This process stores data, builds PDFs, and emails bills.
 """
 
 from __future__ import annotations
@@ -20,21 +19,20 @@ STATIC = Path(__file__).resolve().parents[1] / "static"
 
 app = FastAPI(
     title="Nick's Lawn Care Billing",
-    version="1.0.0",
+    version="1.1.0",
     description=(
         "Photograph work-completed sheets, review the OCR table, and store that "
         "month's work. Type client names, mowing prices, and hedge prices by hand. "
         "Generate PDF bills, a tax spreadsheet, and optional email.\n\n"
-        "The vision model is **Qwen2.5-VL-3B-Instruct**, served on ray-hive as "
-        "`qwen25-vl-3b`. Load it with `POST /api/model/load` before OCR or chat. "
-        "Long work returns a `job_id`; poll `GET /api/progress` until `status` is "
-        "`done`, `error`, or `cancelled`."
+        "Sheet OCR uses **gpt-5.4-mini** via the OpenAI Responses API "
+        "(`OPENAI_API_KEY`). Long work returns a `job_id`; poll `GET /api/progress` "
+        "until `status` is `done`, `error`, or `cancelled`."
     ),
     openapi_tags=[
-        {"name": "status", "description": "Live progress for OCR, chat, billing, email, and model jobs."},
-        {"name": "model", "description": "Load and unload the Qwen vision model on ray-hive."},
+        {"name": "status", "description": "Live progress for OCR, billing, and email jobs."},
+        {"name": "model", "description": "OpenAI API readiness (key configured)."},
         {"name": "uploads", "description": "Photo batches, the OCR queue, and saving a reviewed table."},
-        {"name": "knowledge", "description": "Clients, months, and the data chat."},
+        {"name": "knowledge", "description": "Clients and months with work."},
         {"name": "billing", "description": "PDF bills, edits, downloads, tax export, and email."},
     ],
 )
@@ -49,7 +47,7 @@ async def full_page_bodies(request: Request, call_next):
     range. FileResponse answers 206, and a slice of the page never renders.
     """
     path = request.url.path
-    if path in {"/", "/data", "/billing", "/howto", "/chat", "/clients"} or path.startswith("/static/"):
+    if path in {"/", "/data", "/billing", "/howto", "/clients"} or path.startswith("/static/"):
         request.scope["headers"] = [
             (key, value) for key, value in request.scope["headers"] if key.lower() != b"range"
         ]
@@ -101,12 +99,6 @@ def billing_page():
 def howto_page():
     """Short instructions for generating and reviewing bills."""
     return FileResponse(STATIC / "howto.html")
-
-
-@app.get("/chat", include_in_schema=False)
-def chat_page():
-    """Ask questions and update clients, work, and bills."""
-    return FileResponse(STATIC / "chat.html")
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")

@@ -4,21 +4,16 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>Clients — Nick's Lawn Care</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=38"/>
+  <link rel="stylesheet" href="/static/css/app.css?v=41"/>
 </head>
 <body>
 <header class="top">
   <span class="brand">Nick's Lawn Care</span>
   <nav class="nav">
-    <a href="/chat">Chat</a>
     <a href="/howto">How to use</a>
     <a class="active" href="/data">Clients</a>
     <a href="/billing">Work</a>
   </nav>
-  <div class="model-bar">
-    <span id="modelStatus">Model: …</span>
-    <button type="button" id="btnLoadModel">Load model</button>
-  </div>
   <div id="progressBars" class="progress-bars"></div>
 </header>
 
@@ -37,10 +32,8 @@
     <p class="msg" id="clientMsg"></p>
   </section>
   </div>
-  <div class="col-resize left" role="separator" aria-orientation="vertical" aria-label="Resize clients"></div>
-  <div class="col-resize right" role="separator" aria-orientation="vertical" aria-label="Resize clients"></div>
 </main>
-<script src="/static/js/app.js?v=21"></script>
+<script src="/static/js/app.js?v=22"></script>
 <script>
 let clientsLoaded = false;
 window._clientsDirty = false;
@@ -237,67 +230,6 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && !window._clientsDirty) loadClients();
 });
-
-(function () {
-  const main = document.querySelector("main.clients-page");
-  if (!main) return;
-  const win = main.querySelector(".clients-window");
-  const leftBar = main.querySelector(".col-resize.left");
-  const rightBar = main.querySelector(".col-resize.right");
-  const saved = localStorage.getItem("nicks-clients-window");
-  if (saved && /^\d+px$/.test(saved)) main.style.setProperty("--clients-window", saved);
-
-  function innerWidth() {
-    const style = getComputedStyle(main);
-    const pad = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-    return Math.max(320, main.clientWidth - pad);
-  }
-  function setWidth(px) {
-    const width = Math.round(Math.min(innerWidth(), Math.max(520, px)));
-    const value = width + "px";
-    main.style.setProperty("--clients-window", value);
-    localStorage.setItem("nicks-clients-window", value);
-  }
-  function placeBars() {
-    if (!win) return;
-    const box = main.getBoundingClientRect();
-    const rect = win.getBoundingClientRect();
-    if (leftBar) leftBar.style.left = (rect.left - box.left) + "px";
-    if (rightBar) rightBar.style.left = (rect.right - box.left) + "px";
-  }
-  function drag(bar, fromLeft) {
-    bar.addEventListener("pointerdown", (event) => {
-      if (window.matchMedia("(max-width: 960px)").matches) return;
-      event.preventDefault();
-      bar.setPointerCapture(event.pointerId);
-      bar.classList.add("is-drag");
-      document.body.classList.add("is-col-drag");
-      const onMove = (ev) => {
-        const rect = win.getBoundingClientRect();
-        const center = rect.left + rect.width / 2;
-        const half = fromLeft ? center - ev.clientX : ev.clientX - center;
-        setWidth(half * 2);
-        placeBars();
-      };
-      const stop = () => {
-        bar.classList.remove("is-drag");
-        document.body.classList.remove("is-col-drag");
-        bar.removeEventListener("pointermove", onMove);
-        bar.removeEventListener("pointerup", stop);
-        bar.removeEventListener("pointercancel", stop);
-        placeBars();
-      };
-      bar.addEventListener("pointermove", onMove);
-      bar.addEventListener("pointerup", stop);
-      bar.addEventListener("pointercancel", stop);
-      onMove(event);
-    });
-  }
-  if (leftBar) drag(leftBar, true);
-  if (rightBar) drag(rightBar, false);
-  placeBars();
-  window.addEventListener("resize", placeBars);
-})();
 </script>
 </body>
 </html>

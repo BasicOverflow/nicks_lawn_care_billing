@@ -472,18 +472,22 @@ def save_upload_job(conn, job_id: str, status: str, progress_msg: str = "",
 
 
 def save_review_draft(conn, job_id: str, extract: dict, month: str | None, sheet_kind: str | None) -> dict | None:
-    """Write in-progress table edits (open or already sent, before a re-send)."""
+    """Write in-progress table edits (open or already sent, before a re-send).
+
+    Does not change ``month`` — the billing-month picker must not retag a sheet
+    when Nick switches months or when a draft autosave races a month change.
+    """
+    del month  # accepted by API for back-compat; month is set at upload/commit only
     row = conn.execute(
         """
         UPDATE upload_jobs SET
           extract_json = %s::jsonb,
-          month = COALESCE(%s, month),
           sheet_kind = COALESCE(%s, sheet_kind),
           updated_at = NOW()
         WHERE id = %s AND status IN ('done', 'stored')
         RETURNING id, month, sheet_kind, updated_at
         """,
-        (json.dumps(extract), month or None, sheet_kind or None, job_id),
+        (json.dumps(extract), sheet_kind or None, job_id),
     ).fetchone()
     return row
 

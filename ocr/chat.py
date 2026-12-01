@@ -1,29 +1,22 @@
-"""Chat completions against a deployed ray-hive model (OpenAI route)."""
+"""OpenAI Responses API vision client for sheet OCR."""
 
 from __future__ import annotations
 
 import base64
-import json
 import mimetypes
 import os
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from .prompts import TABLE_JSON_SCHEMA
 
+# Phone photos are huge; shrink before upload while keeping handwriting readable.
+MAX_IMAGE_EDGE = int(os.environ.get("NINI_IMAGE_EDGE", "4096"))
+MAX_VL_PIXELS = int(os.environ.get("NINI_MAX_PIXELS", "16_000_000"))
 
-def serve_base() -> str:
-    """Ray Serve HTTP root. Does not import ray (that pull needs jinja2 on the app)."""
-    explicit = (os.environ.get("RAY_SERVE_URL") or os.environ.get("RAY_SERVE") or "").strip()
-    if explicit:
-        return explicit.rstrip("/")
-    addr = os.environ.get("RAY_ADDRESS", "")
-    if addr.startswith("ray://"):
-        host = addr.removeprefix("ray://").split(":")[0]
-        return f"http://{host}:8000"
-    return "http://10.0.1.52:8000"
+
+def ocr_model() -> str:
+    return (os.environ.get("OPENAI_OCR_MODEL") or "gpt-5.4-mini").strip()
 
 
 def file_to_data_url(path: str | Path, mime: str | None = None) -> str:
@@ -34,23 +27,7 @@ def file_to_data_url(path: str | Path, mime: str | None = None) -> str:
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
-# Phone photos are ~5k px; shrink so vLLM VL encoders don't OOM / 500.
-# DeepSeek-OCR* crop tiling blows up past ~900px on the long edge.
-# Novel mode biases toward ~2–3MP (long edge ~2500–2800).
-MAX_IMAGE_EDGE = int(os.environ.get("NINI_IMAGE_EDGE", "2000"))
-NOVEL_IMAGE_EDGE = int(os.environ.get("NINI_NOVEL_IMAGE_EDGE", "2800"))
-DEEPSEEK_MAX_IMAGE_EDGE = int(os.environ.get("NINI_DEEPSEEK_IMAGE_EDGE", "900"))
-MAX_VL_PIXELS = int(os.environ.get("NINI_MAX_PIXELS", "3211264"))
-
-
-def novel_mode() -> bool:
-    return (os.environ.get("NINI_NOVEL") or "").strip().lower() in ("1", "true", "yes", "on")
-
-
 def _fit_image(img, max_edge: int, max_pixels: int):
-    """Shrink so the long edge and pixel count both stay under the VL limits."""
-    from PIL import Image
-
     w, h = img.size
     scale = 1.0
     if max_edge > 0 and max(w, h) > max_edge:
@@ -58,6 +35,8 @@ def _fit_image(img, max_edge: int, max_pixels: int):
     if max_pixels > 0 and w * h > max_pixels:
         scale = min(scale, (max_pixels / (w * h)) ** 0.5)
     if scale < 1.0:
+        from PIL import Image
+
         img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
     return img
 
@@ -69,28 +48,21 @@ def prepare_image(
     enhance: bool = True,
     contrast: bool = False,
 ) -> Path:
-    """Return path to a JPEG no larger than max_edge on the long side (may be temp).
-
-    Applies document OCR preprocessing (CLAHE / illumination flatten / mild
-    deskew) unless ``NINI_OCR_PREPROCESS=off`` or enhance=False.
-    """
+    """Return a JPEG suitable for OCR (may be a temp file)."""
     from PIL import Image, ImageOps
 
     from .preprocess import contrast_variant, enhance_for_ocr, perspective_rectify
 
     if max_edge is None:
-        max_edge = NOVEL_IMAGE_EDGE if novel_mode() else MAX_IMAGE_EDGE
+        max_edge = MAX_IMAGE_EDGE
 
     img = Image.open(path)
     img = ImageOps.exif_transpose(img).convert("RGB")
-    # Shrink before deskew / contrast. Phone photos are large enough that
-    # doing this on the full frame, four times at once, gets the app killed.
     img = _fit_image(img, max_edge, MAX_VL_PIXELS)
-    if novel_mode():
-        try:
-            img = perspective_rectify(img)
-        except Exception:
-            pass
+    try:
+        img = perspective_rectify(img)
+    except Exception:
+        pass
     if enhance:
         img = enhance_for_ocr(img)
     if contrast:
@@ -102,8 +74,106 @@ def prepare_image(
     out = Path(tempfile.gettempdir()) / (
         f"nini_ocr_{os.getpid()}_{path.stem}_{os.urandom(4).hex()}.jpg"
     )
-    img.save(out, format="JPEG", quality=95, optimize=True)
+    img.save(out, format="JPEG", quality=92, optimize=True)
     return out
+
+
+def _client():
+    from openai import OpenAI
+
+    key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError("OPENAI_API_KEY is not set")
+    return OpenAI(api_key=key)
+
+
+def _strict_schema(schema: dict) -> dict:
+    """Copy schema into OpenAI strict Structured Outputs shape."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "title": {"type": ["string", "null"]},
+            "tables": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "caption": {"type": ["string", "null"]},
+                        "columns": {"type": "array", "items": {"type": "string"}},
+                        "rows": {
+                            "type": "array",
+                            "items": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                    "required": ["caption", "columns", "rows"],
+                },
+            },
+            "notes": {"type": "array", "items": {"type": "string"}},
+            "complete": {"type": "boolean"},
+        },
+        "required": ["title", "tables", "notes", "complete"],
+    } if schema is TABLE_JSON_SCHEMA or schema.get("properties", {}).get("tables") else schema
+
+
+def _names_schema() -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+        "required": ["names"],
+    }
+
+
+def _responses_create(
+    *,
+    model: str,
+    prompt: str,
+    image_data_url: str | None,
+    json_schema: dict,
+    schema_name: str,
+    timeout: int,
+) -> str:
+    from .cancel import InferenceCancelled, is_cancelled, raise_if_cancelled
+
+    raise_if_cancelled()
+    content: list[dict] = [{"type": "input_text", "text": prompt}]
+    if image_data_url:
+        content.append(
+            {
+                "type": "input_image",
+                "image_url": image_data_url,
+                "detail": "original",
+            }
+        )
+    client = _client()
+    try:
+        response = client.responses.create(
+            model=model,
+            input=[{"role": "user", "content": content}],
+            text={
+                "verbosity": "high",
+                "format": {
+                    "type": "json_schema",
+                    "name": schema_name,
+                    "strict": True,
+                    "schema": json_schema,
+                },
+            },
+            reasoning={"effort": "high"},
+            timeout=timeout,
+        )
+    except Exception as e:
+        if is_cancelled():
+            raise InferenceCancelled("OCR cancelled by user") from e
+        raise
+    if is_cancelled():
+        raise InferenceCancelled("OCR cancelled by user")
+    text = (getattr(response, "output_text", None) or "").strip()
+    if not text:
+        raise RuntimeError("The model returned no text.")
+    return text
 
 
 def chat_with_image(
@@ -122,38 +192,26 @@ def chat_with_image(
     max_edge: int | None = None,
     reuse_prepared: bool = False,
 ) -> str:
-    is_deepseek = "deepseek" in model_id.lower() and "ocr" in model_id.lower()
-    if temperature is None:
-        temperature = 0.0  # deterministic OCR
-    edge = DEEPSEEK_MAX_IMAGE_EDGE if is_deepseek else (
-        max_edge if max_edge is not None else (NOVEL_IMAGE_EDGE if novel_mode() else MAX_IMAGE_EDGE)
-    )
+    _ = (max_tokens, temperature, guided_json)
     prepared = image_path if reuse_prepared else prepare_image(
-        image_path, max_edge=edge, enhance=enhance, contrast=contrast
+        image_path, max_edge=max_edge, enhance=enhance, contrast=contrast
     )
     try:
-        messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": file_to_data_url(prepared)}},
-                    {"type": "text", "text": text},
-                ],
-            }
-        ]
-        return _chat_completions(
-            model_id,
-            messages,
-            max_tokens,
-            temperature,
-            timeout,
-            is_deepseek,
-            guided_json=guided_json and not is_deepseek,
-            json_schema=json_schema,
+        schema = json_schema or TABLE_JSON_SCHEMA
+        if schema_name == "reading_order":
+            strict = _names_schema()
+        else:
+            strict = _strict_schema(schema)
+        return _responses_create(
+            model=model_id or ocr_model(),
+            prompt=text,
+            image_data_url=file_to_data_url(prepared),
+            json_schema=strict,
             schema_name=schema_name,
+            timeout=timeout,
         )
     finally:
-        if not reuse_prepared:
+        if not reuse_prepared and prepared != image_path:
             prepared.unlink(missing_ok=True)
 
 
@@ -168,206 +226,32 @@ def chat_text(
     json_schema: dict | None = None,
     schema_name: str = "sheet_tables",
 ) -> str:
-    """Text-only chat (no image) — used for OCR→JSON staging."""
-    is_deepseek = "deepseek" in model_id.lower() and "ocr" in model_id.lower()
-    if temperature is None:
-        temperature = 0.0
-    messages = [{"role": "user", "content": text}]
-    return _chat_completions(
-        model_id,
-        messages,
-        max_tokens,
-        temperature,
-        timeout,
-        is_deepseek,
-        guided_json=guided_json and not is_deepseek,
-        json_schema=json_schema,
-        schema_name=schema_name,
-    )
+    """Text-only Responses call (corrections / pings)."""
+    _ = (max_tokens, temperature)
+    if not guided_json:
+        from .cancel import InferenceCancelled, is_cancelled, raise_if_cancelled
 
-
-def _chat_completions(
-    model_id: str,
-    messages: list,
-    max_tokens: int,
-    temperature: float,
-    timeout: int,
-    is_deepseek: bool,
-    *,
-    guided_json: bool = False,
-    json_schema: dict | None = None,
-    schema_name: str = "sheet_tables",
-) -> str:
-    from .cancel import (
-        InferenceCancelled,
-        is_cancelled,
-        new_request_id,
-        raise_if_cancelled,
-        register_response,
-        unregister_response,
-    )
-
-    raise_if_cancelled()
-    request_id = new_request_id()
-    body: dict = {
-        "model": model_id,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        # Stream so closing the HTTP connection aborts vLLM generation (VRAM free).
-        "stream": True,
-    }
-    if novel_mode() or temperature == 0.0:
-        body["top_p"] = 1.0
-        body["repetition_penalty"] = 1.08
-        body["top_k"] = -1
-    if is_deepseek:
-        body["skip_special_tokens"] = False
-        body["vllm_xargs"] = {
-            "ngram_size": 30,
-            "window_size": 90,
-            "whitelist_token_ids": [128821, 128822],
-        }
-    elif guided_json:
-        schema = json_schema or TABLE_JSON_SCHEMA
-        body["response_format"] = {
-            "type": "json_schema",
-            "json_schema": {"name": schema_name, "schema": schema},
-        }
-
-    url = f"{serve_base()}/{model_id}/v1/chat/completions"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-Request-Id": request_id,
-            "Accept": "text/event-stream",
-        },
-    )
-    resp = None
-    try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
-        register_response(resp)
-        chunks: list[str] = []
-        while True:
-            if is_cancelled():
-                try:
-                    resp.close()
-                except Exception:
-                    pass
-                _try_server_abort(model_id, request_id)
-                raise InferenceCancelled("OCR cancelled by user")
-            line = resp.readline()
-            if not line:
-                break
-            text = line.decode("utf-8", errors="replace").strip()
-            if not text or text.startswith(":"):
-                continue
-            if text.startswith("data:"):
-                payload = text[5:].strip()
-                if payload == "[DONE]":
-                    break
-                try:
-                    frame = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                delta = (
-                    ((frame.get("choices") or [{}])[0].get("delta") or {}).get("content")
-                )
-                if delta:
-                    chunks.append(str(delta))
-                # Some servers send full message on non-delta stream frames
-                msg = ((frame.get("choices") or [{}])[0].get("message") or {}).get("content")
-                if msg and not delta:
-                    chunks.append(str(msg))
-                err = frame.get("error")
-                if err:
-                    message = err.get("message") if isinstance(err, dict) else str(err)
-                    raise RuntimeError(message[:500])
-        if not chunks:
-            raise RuntimeError("The model returned no text.")
-        return "".join(chunks)
-    except InferenceCancelled:
-        raise
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
-        # Fallback: non-stream if server rejects stream
-        if e.code in (400, 422) and "stream" in detail.lower():
-            body.pop("stream", None)
-            return _chat_completions_nonstream(
-                model_id, body, timeout, request_id=request_id
-            )
-        raise RuntimeError(f"HTTP {e.code}: {detail[:2000]}") from e
-    except (BrokenPipeError, ConnectionResetError, OSError) as e:
-        if is_cancelled():
-            raise InferenceCancelled("OCR cancelled by user") from e
-        raise
-    finally:
-        if resp is not None:
-            unregister_response(resp)
-            try:
-                resp.close()
-            except Exception:
-                pass
-
-
-def _chat_completions_nonstream(
-    model_id: str, body: dict, timeout: int, *, request_id: str
-) -> str:
-    """Non-stream fallback; still closes connection on cancel mid-read."""
-    from .cancel import InferenceCancelled, is_cancelled, raise_if_cancelled, register_response, unregister_response
-
-    raise_if_cancelled()
-    req = urllib.request.Request(
-        f"{serve_base()}/{model_id}/v1/chat/completions",
-        data=json.dumps(body).encode(),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-Request-Id": request_id,
-        },
-    )
-    resp = None
-    try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
-        register_response(resp)
-        raw = resp.read()
-        if is_cancelled():
-            raise InferenceCancelled("OCR cancelled by user")
-        data = json.loads(raw.decode())
-        content = data["choices"][0]["message"].get("content")
-        return content if content is not None else ""
-    except InferenceCancelled:
-        raise
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
-        raise RuntimeError(f"HTTP {e.code}: {detail[:2000]}") from e
-    finally:
-        if resp is not None:
-            unregister_response(resp)
-            try:
-                resp.close()
-            except Exception:
-                pass
-
-
-def _try_server_abort(model_id: str, request_id: str) -> None:
-    """Best-effort vLLM abort endpoint (version-dependent)."""
-    for path in (
-        f"/{model_id}/abort_requests",
-        f"/{model_id}/v1/abort_requests",
-        "/abort_requests",
-    ):
+        raise_if_cancelled()
+        client = _client()
         try:
-            req = urllib.request.Request(
-                f"{serve_base()}{path}",
-                data=json.dumps({"request_ids": [request_id]}).encode(),
-                method="POST",
-                headers={"Content-Type": "application/json"},
+            response = client.responses.create(
+                model=model_id or ocr_model(),
+                input=[{"role": "user", "content": [{"type": "input_text", "text": text}]}],
+                reasoning={"effort": "low"},
+                timeout=timeout,
             )
-            with urllib.request.urlopen(req, timeout=5) as _:
-                return
-        except Exception:
-            continue
+        except Exception as e:
+            if is_cancelled():
+                raise InferenceCancelled("OCR cancelled by user") from e
+            raise
+        return (getattr(response, "output_text", None) or "").strip()
+    schema = json_schema or TABLE_JSON_SCHEMA
+    strict = _names_schema() if schema_name == "reading_order" else _strict_schema(schema)
+    return _responses_create(
+        model=model_id or ocr_model(),
+        prompt=text,
+        image_data_url=None,
+        json_schema=strict,
+        schema_name=schema_name,
+        timeout=timeout,
+    )

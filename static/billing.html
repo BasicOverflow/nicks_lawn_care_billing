@@ -4,21 +4,16 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>Work — Nick's Lawn Care</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=38"/>
+  <link rel="stylesheet" href="/static/css/app.css?v=41"/>
 </head>
 <body>
 <header class="top">
   <span class="brand">Nick's Lawn Care</span>
   <nav class="nav">
-    <a href="/chat">Chat</a>
     <a href="/howto">How to use</a>
     <a href="/data">Clients</a>
     <a class="active" href="/billing">Work</a>
   </nav>
-  <div class="model-bar">
-    <span id="modelStatus">Model: …</span>
-    <button type="button" id="btnLoadModel">Load model</button>
-  </div>
   <div id="progressBars" class="progress-bars"></div>
 </header>
 
@@ -31,10 +26,10 @@
   <section class="card" id="stepUpload">
     <p class="step-kicker">Step 1</p>
     <h2>Work completed</h2>
-    <p class="hint">Pick the month the work was done, add photos of the work-completed sheet, then Upload &amp; OCR. Invoices are dated the 1st of the next month, so October work billed in November is still October.</p>
+    <p class="hint">Billing month is the month the work was done (the sheet month). Invoices are dated the 1st of the next month — October work billed in November still uses October. Add photos of the work-completed sheet, then Upload &amp; OCR.</p>
     <label for="month">Billing month</label>
     <input id="month" type="month" required/>
-    <p class="hint" id="monthSuggest"></p>
+    <p class="hint" id="monthHint"></p>
     <label>Photos</label>
     <div class="row-actions">
       <button type="button" id="btnPickFiles" class="secondary">Choose from device</button>
@@ -49,16 +44,18 @@
     </div>
     <p class="msg" id="uploadMsg"></p>
     <p class="hint" id="queueMsg"></p>
-    <h3>Or add one row without a photo</h3>
-    <p class="hint">Type days and jobs the way they appear on a sheet, such as 9 16, 15h, or 5 bush trimming 50.</p>
-    <label for="manualClient">Client</label>
-    <select id="manualClient"></select>
-    <label for="manualText">Days and jobs</label>
-    <input id="manualText" type="text" placeholder="9 16 or 15h or 5 bush trimming 50"/>
-    <div class="row-actions">
-      <button type="button" id="btnManualWork">Add work</button>
-    </div>
-    <p class="msg" id="manualMsg"></p>
+    <details class="advanced">
+      <summary>Advanced</summary>
+      <p class="hint">Or add one row without a photo. Type days and jobs the way they appear on a sheet, such as 9 16, 15h, or 5 bush trimming 50.</p>
+      <label for="manualClient">Client</label>
+      <select id="manualClient"></select>
+      <label for="manualText">Days and jobs</label>
+      <input id="manualText" type="text" placeholder="9 16 or 15h or 5 bush trimming 50"/>
+      <div class="row-actions">
+        <button type="button" id="btnManualWork">Add work</button>
+      </div>
+      <p class="msg" id="manualMsg"></p>
+    </details>
   </section>
 
   <section class="card" id="reviewSection" hidden>
@@ -80,7 +77,6 @@
     <p class="hint">Generate PDFs for the month above, then email or download them. Name, email, and delivery in the list can be edited. The PDF updates, and you can save that change on the client list.</p>
     <div class="row-actions">
       <button type="button" id="btnGenerate">Generate PDFs</button>
-      <button type="button" id="btnRefresh" class="secondary">Refresh list</button>
       <button type="button" id="btnEditWork" class="secondary">Edit uploaded work</button>
       <button type="button" id="btnClearBills" class="secondary">Clear Step 3</button>
     </div>
@@ -93,7 +89,6 @@
       <button type="button" id="btnEmail">Email all bills with an email</button>
       <button type="button" id="btnSmsEmail" class="secondary">Email SMS bills to Nick</button>
       <button type="button" class="btn is-disabled" id="btnZipMail" disabled>Download mail bills (one PDF)</button>
-      <button type="button" class="btn secondary is-disabled" id="btnZipSms" disabled>Download SMS bills only</button>
       <a class="btn secondary" id="btnTax" href="#">Tax table (Excel)</a>
     </div>
     <p class="msg" id="mailMsg"></p>
@@ -107,7 +102,7 @@
   </section>
 </main>
 
-  <script src="/static/js/app.js?v=21"></script>
+  <script src="/static/js/app.js?v=22"></script>
 <script>
 var currentJob = null;
 let currentExtract = null;
@@ -226,7 +221,6 @@ async function saveReviewDraft() {
       headers: {"Content-Type":"application/json"},
       body: JSON.stringify({
         extract,
-        month: el("month").value,
         sheet_kind: "work",
       }),
     });
@@ -289,7 +283,7 @@ function applySharedReview(r, options) {
   if (r.status === "stored") reviewCommitStamp = r.updated_at || reviewCommitStamp;
   if (newUnsent && r.month && /^\d{4}-\d{2}$/.test(r.month)) {
     el("month").value = r.month;
-    refreshMonthSuggest();
+    refreshMonthHint();
   }
   showReview(r.extract, wantScroll);
   setReviewStatusHint(r.status);
@@ -601,11 +595,6 @@ el("btnUpload").onclick = async () => {
   el("uploadMsg").className = "msg";
   el("btnUpload").disabled = true;
   try {
-    if (typeof ensureModel === "function") {
-      el("uploadMsg").textContent = "Making sure the model is ready…";
-      await ensureModel();
-      el("uploadMsg").textContent = `Submitting ${batch.length} photo${batch.length === 1 ? "" : "s"}…`;
-    }
     const r = await api("/api/upload", { method: "POST", body: fd });
     currentJob = r.job_id;
     window._ocrRunning = true;
@@ -732,18 +721,18 @@ el("btnCommit").onclick = async () => {
     el("reviewMsg").className = "msg err";
     return;
   }
-  try {
-    if (reviewDirty) await saveReviewDraft();
-    const r = await api("/api/jobs/" + currentJob + "/commit", {
-      method: "POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({
-        month,
-        sheet_kind: "work",
-        extract: collectExtract(),
-        resolutions,
-      }),
-    });
+  const postCommit = (confirmMismatch) => api("/api/jobs/" + currentJob + "/commit", {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({
+      month,
+      sheet_kind: "work",
+      extract: collectExtract(),
+      resolutions,
+      confirm_month_mismatch: !!confirmMismatch,
+    }),
+  });
+  const applyCommitResult = (r) => {
     if (r.conflicts && r.conflicts.length) {
       renderConflicts(r.conflicts);
       el("reviewMsg").textContent = "These names are not on the client list. Add them, or just make the bill, then send again.";
@@ -768,6 +757,21 @@ el("btnCommit").onclick = async () => {
     if (r.updated_at) reviewStamp = r.updated_at;
     setReviewStatusHint("stored");
     if (window.revealBills) window.revealBills({ scroll: true });
+  };
+  try {
+    if (reviewDirty) await saveReviewDraft();
+    let r = await postCommit(false);
+    if (r.month_mismatch || (r.ok === false && r.sheet_month)) {
+      const msg = r.message ||
+        `Sheet title looks like ${r.sheet_month}, but the billing month is ${month}. Store anyway?`;
+      if (!window.confirm(msg)) {
+        el("reviewMsg").textContent = msg;
+        el("reviewMsg").className = "msg";
+        return;
+      }
+      r = await postCommit(true);
+    }
+    applyCommitResult(r);
   } catch (e) {
     el("reviewMsg").textContent = e.message;
     el("reviewMsg").className = "msg err";
@@ -922,128 +926,6 @@ function collectResolutions() {
   });
 }
 
-function clientField(name, value, type) {
-  const input = type === "notes" ? document.createElement("textarea") : document.createElement("input");
-  input.className = type === "notes" ? "cell notes" : "cell";
-  input.dataset.field = name;
-  if (type === "notes") input.rows = 2;
-  else input.type = type;
-  if (type === "number") {
-    input.step = "0.01";
-    input.inputMode = "decimal";
-  }
-  input.value = value == null ? "" : String(value);
-  return input;
-}
-
-function addClientRow(client) {
-  const c = client || {};
-  const tr = document.createElement("tr");
-  if (c.id) tr.dataset.id = String(c.id);
-  const fields = [
-    ["name", c.name || "", "text"],
-    ["address", c.address || "", "text"],
-    ["mow_price", c.mow_price ?? "", "number"],
-    ["hedge_price", c.hedge_price ?? "", "number"],
-    ["phone", c.phone || "", "text"],
-    ["email", c.email || "", "text"],
-    ["notes", c.billing_notes || "", "notes"],
-  ];
-  fields.forEach(([name, value, type]) => {
-    const td = document.createElement("td");
-    if (name === "mow_price" || name === "hedge_price") td.className = "price";
-    if (name === "notes") td.className = "notes";
-    td.appendChild(clientField(name, value, type));
-    tr.appendChild(td);
-  });
-  const mail = document.createElement("td");
-  const box = document.createElement("input");
-  box.type = "checkbox";
-  box.dataset.field = "prefer_mail";
-  box.checked = !!c.prefer_mail;
-  mail.appendChild(box);
-  tr.appendChild(mail);
-  const tools = document.createElement("td");
-  tools.className = "row-tools";
-  const rm = document.createElement("button");
-  rm.type = "button";
-  rm.className = "linkish";
-  rm.textContent = c.id ? "Delete" : "Remove";
-  rm.onclick = async () => {
-    if (!c.id) {
-      tr.remove();
-      return;
-    }
-    const label = (c.name || "this client").trim();
-    if (!window.confirm(`Delete ${label}? Their work and bills are removed too.`)) return;
-    try {
-      await api("/api/clients/" + c.id, { method: "DELETE" });
-      tr.remove();
-      el("clientMsg").textContent = "Client deleted.";
-      el("clientMsg").className = "msg ok";
-    } catch (e) {
-      el("clientMsg").textContent = e.message;
-      el("clientMsg").className = "msg err";
-    }
-  };
-  tools.appendChild(rm);
-  tr.appendChild(tools);
-  el("clientBody").appendChild(tr);
-}
-
-function renderClients(clients) {
-  const wrap = el("clientWrap");
-  wrap.innerHTML = "";
-  const table = document.createElement("table");
-  table.innerHTML = `<thead><tr>
-    <th>Name</th><th>Address</th><th class="price">Mow</th><th class="price">Hedge</th>
-    <th>Phone</th><th>Email</th><th class="notes">Notes</th><th>Mail</th><th>Delete</th>
-  </tr></thead>`;
-  const body = document.createElement("tbody");
-  body.id = "clientBody";
-  table.appendChild(body);
-  wrap.appendChild(table);
-  (clients || []).forEach(addClientRow);
-  filterClients();
-}
-
-function filterClients() {
-  const q = (el("clientFilter").value || "").trim().toLowerCase();
-  document.querySelectorAll("#clientBody tr").forEach(tr => {
-    const name = tr.querySelector('[data-field="name"]');
-    const address = tr.querySelector('[data-field="address"]');
-    const blob = `${name ? name.value : ""} ${address ? address.value : ""}`.toLowerCase();
-    tr.hidden = !!(q && !blob.includes(q));
-  });
-}
-
-function collectClients() {
-  return [...document.querySelectorAll("#clientBody tr")].map(tr => {
-    const val = field => {
-      const node = tr.querySelector(`[data-field="${field}"]`);
-      return node ? node.value : "";
-    };
-    const price = field => {
-      const raw = val(field).trim();
-      if (!raw) return null;
-      const n = Number(raw);
-      return Number.isFinite(n) ? n : null;
-    };
-    const mail = tr.querySelector('[data-field="prefer_mail"]');
-    return {
-      id: tr.dataset.id ? Number(tr.dataset.id) : null,
-      name: val("name").trim(),
-      address: val("address"),
-      mow_price: price("mow_price"),
-      hedge_price: price("hedge_price"),
-      phone: val("phone"),
-      email: val("email"),
-      billing_notes: val("notes"),
-      prefer_mail: !!(mail && mail.checked),
-    };
-  }).filter(row => row.name);
-}
-
 async function loadClients() {
   try {
     const r = await api("/api/clients");
@@ -1082,48 +964,19 @@ function monthLabel(ym) {
   return new Date(year, month - 1, 1).toLocaleString(undefined, {month: "long", year: "numeric"});
 }
 
-function refreshMonthSuggest() {
-  const current = currentBillingMonth();
-  const chosen = el("month").value;
-  const box = el("monthSuggest");
-  if (!chosen) el("month").value = current;
+function refreshMonthHint() {
+  const box = el("monthHint");
+  if (!box) return;
+  if (!el("month").value) el("month").value = currentBillingMonth();
   const showing = el("month").value;
   const workMonths = window.monthsWithWork || [];
-  const hasWork = workMonths.includes(showing);
-  if (!hasWork && showing) {
-    box.textContent =
-      `${monthLabel(showing)} has no work in the datastore yet — complete Step 2 and Send to datastore before generating PDFs.`;
-    if (showing !== current) {
-      box.append(" ");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "linkish";
-      btn.textContent = `Switch to ${monthLabel(current)}`;
-      btn.onclick = () => {
-        el("month").value = current;
-        el("month").dispatchEvent(new Event("change"));
-        refreshMonthSuggest();
-      };
-      box.appendChild(btn);
-    }
-    return;
+  let text =
+    "Billing month = the month work was done (sheet month). Invoices are dated the 1st of the next month.";
+  if (showing && !workMonths.includes(showing)) {
+    text +=
+      ` ${monthLabel(showing)} has no work in the datastore yet — complete Step 2 and Send to datastore before generating PDFs.`;
   }
-  if (showing === current) {
-    box.textContent = `Suggested month: ${monthLabel(current)}.`;
-    return;
-  }
-  box.innerHTML = "";
-  box.append(`Suggested month: ${monthLabel(current)}. `);
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "linkish";
-  btn.textContent = `Use ${monthLabel(current)}`;
-  btn.onclick = () => {
-    el("month").value = current;
-    el("month").dispatchEvent(new Event("change"));
-    refreshMonthSuggest();
-  };
-  box.append(btn);
+  box.textContent = text;
 }
 
 el("btnManualWork").onclick = async () => {
@@ -1155,16 +1008,14 @@ el("btnManualWork").onclick = async () => {
 };
 loadClients();
 
-el("month").addEventListener("change", refreshMonthSuggest);
 el("month").value = currentBillingMonth();
-refreshMonthSuggest();
+refreshMonthHint();
 renderPhotoPreview();
 
 el("tableWrap").addEventListener("input", markReviewDirty);
 el("tableWrap").addEventListener("click", (e) => {
   if (e.target.closest("button")) markReviewDirty();
 });
-el("month").addEventListener("change", markReviewDirty);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && reviewDirty) saveReviewDraft();
 });
@@ -1386,10 +1237,14 @@ function showViewer(bills, title) {
         <textarea class="ed-signoff" rows="2"></textarea>
         <p class="hint">Greeting, sentence, closing, and sign-off are the words outside the price table. Clear one and save to use the usual wording.</p>
         <label>Line items</label>
-        <p class="hint">Dates can list several visits: <code>9/4, 9/12, 9/21</code> or <code>4, 12, 21</code>. Use an earlier month for past work, like <code>8/4, 8/12</code>.</p>
+        <p class="hint">Dates can list several visits: <code>9/4, 9/12, 9/21</code> or <code>4, 12, 21</code>. Use an earlier month for past work, like <code>8/4, 8/12</code>. Add line puts a blank custom row on the bill.</p>
         <table class="edit-lines"><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th></th></tr></thead>
         <tbody class="ed-lines-body"></tbody></table>
         <p class="ed-totals hint"></p>
+        <div class="row-actions line-item-actions">
+          <button type="button" class="secondary ed-add">Add line</button>
+          <button type="button" class="secondary ed-discount">Add discount</button>
+        </div>
         <div class="prior-add">
           <label>Previous month total</label>
           <input class="prior-month" type="month"/>
@@ -1407,8 +1262,6 @@ function showViewer(bills, title) {
           <button type="button" class="secondary ed-prior-job">Add previous job</button>
         </div>
         <div class="row-actions">
-          <button type="button" class="secondary ed-add">Add line</button>
-          <button type="button" class="secondary ed-discount">Add discount</button>
           <button type="button" class="ed-save">Save &amp; regenerate PDF</button>
           <button type="button" class="secondary ed-cancel">Cancel</button>
         </div>
@@ -1631,7 +1484,7 @@ function syncBillStep() {
   const show = monthsWithWork.includes(month);
   step.hidden = !show;
   if (el("btnGenerate")) el("btnGenerate").disabled = !show;
-  refreshMonthSuggest();
+  refreshMonthHint();
 }
 window.revealBills = (opts) => {
   const month = el("month").value;
@@ -1656,28 +1509,23 @@ let packDownloads = {};
 
 function setPackLinks(month, enabled) {
   const zipMail = el("btnZipMail");
-  const zipSms = el("btnZipSms");
   packDownloads = {};
   if (month) el("btnTax").href = `/api/billing/${encodeURIComponent(month)}/tax.xlsx`;
-  [zipMail, zipSms].forEach(node => {
-    if (!node) return;
-    node.disabled = true;
-    node.classList.add("is-disabled");
-  });
+  if (zipMail) {
+    zipMail.disabled = true;
+    zipMail.classList.add("is-disabled");
+  }
   if (!enabled || !month) return;
-  const zipBase = `/api/billing/${encodeURIComponent(month)}/download.zip`;
   packDownloads = {
     mail: {
       url: `/api/billing/${encodeURIComponent(month)}/download.pdf?mode=mailing_only`,
       name: `bills_${month}_mail.pdf`,
     },
-    sms: { url: `${zipBase}?mode=sms_only`, name: `bills_${month}_sms.zip` },
   };
-  [zipMail, zipSms].forEach(node => {
-    if (!node) return;
-    node.disabled = false;
-    node.classList.remove("is-disabled");
-  });
+  if (zipMail) {
+    zipMail.disabled = false;
+    zipMail.classList.remove("is-disabled");
+  }
 }
 
 async function runPackDownload(kind) {
@@ -1702,10 +1550,6 @@ function clearBillList() {
   el("viewerStack").innerHTML = "";
   el("billList").innerHTML = "<p class='hint'>No PDFs yet for this month — click Generate.</p>";
   setPackLinks(el("month").value, false);
-}
-
-function showMonthBills() {
-  refreshBills();
 }
 
 const DELIVERY_LABEL = { email: "email", sms: "SMS", mail: "paper" };
@@ -1815,10 +1659,6 @@ async function saveBillFace(rowEl) {
   }
 }
 
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
-}
-
 el("btnGenerate").onclick = async () => {
   const month = el("month").value;
   if (!month) return;
@@ -1916,7 +1756,6 @@ el("btnCloseViewer").onclick = () => {
   el("viewerStack").innerHTML = "";
 };
 
-el("btnRefresh").onclick = showMonthBills;
 el("btnEditWork").onclick = async () => {
   if (typeof syncWorkflowFromServer === "function") {
     await syncWorkflowFromServer({ forceReview: true, scrollReview: true });
@@ -1967,13 +1806,21 @@ el("btnClearBills").onclick = async () => {
     msg.className = "msg err";
   }
 };
-el("month").addEventListener("change", () => {
+el("month").addEventListener("change", async () => {
+  // Switching months must not autosave the open sheet under the new month.
+  clearTimeout(reviewTimer);
+  reviewDirty = false;
+  currentJob = null;
+  reviewStamp = null;
+  if (el("reviewSection")) el("reviewSection").hidden = true;
   el("genMsg").textContent = "";
   el("mailMsg").textContent = "";
   syncBillStep();
   if (monthsWithWork.includes(el("month").value)) refreshBills();
   else clearBillList();
-  if (typeof syncWorkflowFromServer === "function") syncWorkflowFromServer();
+  if (typeof syncWorkflowFromServer === "function") {
+    await syncWorkflowFromServer({ forceReview: true });
+  }
 });
 
 const earlierError = window.onJobError;
@@ -2009,6 +1856,10 @@ window.onJobDone = (p) => {
       if (step) step.hidden = false;
       refreshBills();
       if (typeof loadMonths === "function") loadMonths();
+      if (currentExtract && extractHasRows(currentExtract)) {
+        const review = el("reviewSection");
+        if (review) review.hidden = false;
+      }
     }
     return;
   }
@@ -2022,7 +1873,6 @@ window.onJobDone = (p) => {
 };
 
 el("btnZipMail").onclick = () => runPackDownload("mail");
-el("btnZipSms").onclick = () => runPackDownload("sms");
 
 let lastBillsRev = "";
 let lastClientsRev = "";

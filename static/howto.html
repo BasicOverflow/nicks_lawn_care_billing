@@ -4,21 +4,16 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>How to use — Nick's Lawn Care</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=38"/>
+  <link rel="stylesheet" href="/static/css/app.css?v=41"/>
 </head>
 <body>
 <header class="top">
   <span class="brand">Nick's Lawn Care</span>
   <nav class="nav">
-    <a href="/chat">Chat</a>
     <a class="active" href="/howto">How to use</a>
     <a href="/data">Clients</a>
     <a href="/billing">Work</a>
   </nav>
-  <div class="model-bar">
-    <span id="modelStatus">Model: …</span>
-    <button type="button" id="btnLoadModel">Load model</button>
-  </div>
   <div id="progressBars" class="progress-bars"></div>
 </header>
 <main>
@@ -26,10 +21,9 @@
   <p class="hint">Names, prices, and contact details are on Clients. The steps below are all on Work, and each one shows up under the last.</p>
   <section class="card">
     <ol>
-      <li>Make sure the model is loaded. Check <strong>Model</strong> status in the header. If it is offline, click <strong>Load model</strong> and wait until it says ready.</li>
-      <li>Upload pictures of the work-completed sheets.</li>
+      <li>Upload pictures of the work-completed sheets. Photos are read with OpenAI OCR automatically — no local model to load.</li>
       <li>Click <strong>Upload &amp; OCR</strong>.</li>
-      <li>When OCR finishes, you will be prompted to review. Correct any mistakes the model made, then generate the PDF bills.</li>
+      <li>When OCR finishes, you will be prompted to review. Correct any mistakes, then generate the PDF bills.</li>
       <li>Review the PDFs. You can edit them if necessary.</li>
       <li>Email all the appropriate PDFs.</li>
       <li>Email the SMS PDFs to yourself.</li>
@@ -51,6 +45,6 @@
     <p>Making bills for the association is not supported in this app.</p>
   </section>
 </main>
-<script src="/static/js/app.js?v=21"></script>
+<script src="/static/js/app.js?v=22"></script>
 </body>
 </html>

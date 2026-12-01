@@ -56,7 +56,7 @@ def _stub_ocr(monkeypatch, extract=None, empty=False):
     monkeypatch.setattr(ocr, "ensure_model", lambda: None)
     monkeypatch.setattr(ocr, "extract_sheet", lambda *a, **k: payload)
     monkeypatch.setattr(ocr, "model_status", lambda live=True: {
-        "id": "qwen25-vl-3b", "up": True, "base_url": "http://fake",
+        "id": "gpt-5.4-mini", "up": True, "base_url": "https://api.openai.com/v1",
     })
 
 
@@ -101,6 +101,17 @@ def test_draft_save_after_stored(client, store):
     assert r.status_code == 200
     saved = store.get_upload_job(store, "job-s")
     assert saved["status"] == "stored"
+    assert saved["extract_json"]["tables"][0]["rows"][0][1] == "8 16"
+
+
+def test_draft_save_does_not_retag_month(client, store):
+    extract = _work_extract(["SMITH, Mary", "8"])
+    store.save_upload_job(store, "job-oct", "stored", extract=extract, month="2026-10")
+    edited = _work_extract(["SMITH, Mary", "8 16"])
+    r = client.put("/api/jobs/job-oct/draft", json={"extract": edited, "month": "2026-11"})
+    assert r.status_code == 200
+    saved = store.get_upload_job(store, "job-oct")
+    assert saved["month"] == "2026-10"
     assert saved["extract_json"]["tables"][0]["rows"][0][1] == "8 16"
 
 
@@ -262,9 +273,9 @@ def test_model_status_uses_stubbed_ping(client, monkeypatch):
     r = client.get("/api/model/status")
     assert r.status_code == 200
     body = r.json()
-    assert body["id"] == "qwen25-vl-3b"
+    assert body["id"] == "gpt-5.4-mini"
     assert body["up"] is True
-    assert body["base_url"] == "http://fake"
+    assert "openai.com" in body["base_url"]
 
 
 def test_sms_email_requires_smtp(client):

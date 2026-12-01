@@ -276,9 +276,8 @@ class FakeStore:
         row = self.upload_jobs.get(job_id)
         if not row or row.get("status") not in ("done", "stored"):
             return None
+        del month  # month is set at upload/commit only
         row["extract_json"] = deepcopy(extract)
-        if month:
-            row["month"] = month
         if sheet_kind:
             row["sheet_kind"] = sheet_kind
         row["updated_at"] = _now()

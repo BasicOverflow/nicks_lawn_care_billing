@@ -9,8 +9,7 @@ User=billing
 Group=billing
 WorkingDirectory=/opt/nicks_lawn_care_billing
 EnvironmentFile=/etc/nicks-billing.env
-Environment=PYTHONPATH=/opt/nicks_lawn_care_billing:/opt/ray-hive
-Environment=RAY_HIVE=/opt/ray-hive
+Environment=PYTHONPATH=/opt/nicks_lawn_care_billing
 Environment=HOST=0.0.0.0
 Environment=PORT=8787
 ExecStart=/opt/nicks_lawn_care_billing/.venv/bin/python -u run.py

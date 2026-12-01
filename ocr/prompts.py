@@ -6,7 +6,6 @@ import json
 import re
 
 # Cells are strings so later steps can interpret days, marks, and names.
-# additionalProperties allowed so guided decoding never drops unexpected fields.
 TABLE_JSON_SCHEMA = {
     "type": "object",
     "additionalProperties": True,
@@ -33,6 +32,53 @@ TABLE_JSON_SCHEMA = {
     },
     "required": ["title", "tables", "notes", "complete"],
 }
+
+
+def full_work_sheet_prompt(
+    columns: list[str] | None = None,
+    knowledge_names: list[str] | None = None,
+) -> str:
+    """Single-pass prompt: extract every work row from the photo."""
+    cols = columns or ["CLIENT", "DATE & WORK COMPLETED"]
+    col_line = " | ".join(cols)
+    guide = ""
+    if knowledge_names:
+        sample = knowledge_names[:80]
+        guide = (
+            "Known client names (use only when written on the page; spelling may differ):\n"
+            + "\n".join(f"- {n}" for n in sample)
+            + "\n\n"
+        )
+    return f"""
+Extract ALL visible work-completed rows from this photographed paper sheet.
+Include printed text and handwriting. Preserve original wording.
+
+This is a work-completed log, not a price list or mailing roster.
+
+Columns left to right:
+{col_line}
+
+{guide}Rules:
+- One row is one horizontal line on the paper.
+- Copy the client name and everything written in the work cell on that line. Nothing else.
+- Return a row only when the work cell has a day, hedge mark, or job note. Skip blank work cells.
+- The numbers in the work cell are days of this month. Each number is its own day. They are not a month/day date.
+- A cell that shows 9, then 16, then 23 means day 9, day 16, and day 23. Write every number, separated by spaces.
+- Do not join days with a slash or a hyphen. Do not drop a day to form a pair.
+- WRONG: "9/16" or "9/16/23" or "9/23"
+- RIGHT: "9 16 23"
+- A letter written on a day stays with that day. 19h is one mark. RIGHT: "9 16 19h 23"
+- Words written in the cell are details about a job. Copy them too, in the same cell, after the days they belong to.
+- RIGHT: "5 11 22 Bush trimming $50"
+- RIGHT: "14 paid"
+- Do not add address, phone, email, mowing price, hedge price, or billing notes from memory.
+- Put every day and every job note for that person in the one work cell.
+- title: the printed sheet title if any (often MONTH YEAR WORK COMPLETED).
+- notes: margin/footer notes that are not part of the grid.
+- complete: true when at least one work row was found.
+
+Return ONLY JSON matching the schema.
+""".strip()
 
 
 def guided_work_prompt(names: list[str], columns: list[str], title: str | None = None) -> str:
@@ -108,12 +154,20 @@ Return ONLY JSON.
 """.strip()
 
 
-def _locator_line(rec: dict, sheet_kind: str) -> str:
-    """Known Postgres fields that help find the row. The sheet still wins.
+def gap_pass_prompt(
+    columns: list[str],
+    title: str | None,
+    missing_names: list[str],
+) -> str:
+    """Second pass: fill rows still missing after the first extract."""
+    return guided_work_prompt(missing_names, columns, title) + (
+        "\n\nThis is a gap pass. Only return rows for the names listed above "
+        "when work is written beside them. Skip names with empty work cells."
+    )
 
-    Dollar amounts on file stay out of this line. Filed prices are for billing,
-    and the photographed cell is often a handwritten correction of that price.
-    """
+
+def _locator_line(rec: dict, sheet_kind: str) -> str:
+    """Known Postgres fields that help find the row. The sheet still wins."""
     if isinstance(rec, str):
         return rec
     bits = [str(rec.get("name") or "").strip()]

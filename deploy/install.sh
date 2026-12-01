@@ -2,7 +2,7 @@
 # Run as root on home-media (Proxmox): create LXC, install Nick's billing, start systemd.
 #
 # Same shape as lexis-markets: Debian LXC + uv Python + systemd. No Docker inside the CT.
-# App listens on :8787. OCR still runs on ray-hive; Postgres/MinIO stay on the NAS.
+# App listens on :8787. Sheet OCR uses the OpenAI Responses API; Postgres/MinIO stay on the NAS.
 #
 # After Gitea has mirrored github.com/BasicOverflow/nicks_lawn_care_billing:
 #   bash -c "$(curl -fsSL http://10.0.0.52:3000/admin/nicks_lawn_care_billing/raw/branch/main/deploy/install.sh)"
@@ -11,7 +11,7 @@
 #   SRC_DIR=/root/nini_billing_scratch bash /root/nini_billing_scratch/deploy/install.sh
 #
 # Secrets (never committed): /root/nicks-billing.env
-#   DATABASE_URL, S3_ACCESS_KEY, S3_SECRET_KEY, SMTP_*, RAY_ADDRESS, RAY_DASHBOARD, RAY_SERVE
+#   DATABASE_URL, S3_ACCESS_KEY, S3_SECRET_KEY, SMTP_*, OPENAI_API_KEY
 set -euo pipefail
 
 REPO_CLONE_URL="${REPO_CLONE_URL:-http://10.0.0.52:3000/admin/nicks_lawn_care_billing.git}"
@@ -71,7 +71,7 @@ fi
 find "$WORK_DIR" -type f -exec sed -i 's/\r$//' {} +
 
 __OVERRIDES=$(mktemp)
-for v in CTID CT_HOSTNAME CT_IP CT_GW CT_CIDR BRIDGE STORAGE TEMPLATE_STORAGE OSTEMPLATE MEMORY CORES DISK_GB UNPRIVILEGED FEATURES START_ON_BOOT HA_GROUP APP_ROOT APP_USER ENV_FILE RAY_HIVE_ROOT RAY_HIVE_CLONE_URL REPO_CLONE_URL SECRETS_FILE SRC_DIR; do
+for v in CTID CT_HOSTNAME CT_IP CT_GW CT_CIDR BRIDGE STORAGE TEMPLATE_STORAGE OSTEMPLATE MEMORY CORES DISK_GB UNPRIVILEGED FEATURES START_ON_BOOT HA_GROUP APP_ROOT APP_USER ENV_FILE REPO_CLONE_URL SECRETS_FILE SRC_DIR; do
   if [[ -n "${!v+x}" ]]; then
     printf '%s=%q\n' "$v" "${!v}" >>"$__OVERRIDES"
   fi
@@ -128,7 +128,7 @@ elif [[ -f "${WORK_DIR}/.env" ]]; then
 fi
 if [[ -z "$SECRETS_SRC" ]]; then
   echo "install: no secrets file" >&2
-  echo "  write /root/nicks-billing.env (DATABASE_URL, S3_*, SMTP_*, RAY_*)" >&2
+  echo "  write /root/nicks-billing.env (DATABASE_URL, S3_*, SMTP_*, OPENAI_API_KEY)" >&2
   exit 1
 fi
 
@@ -136,9 +136,14 @@ echo "install: pushing ${SECRETS_SRC} -> ${ENV_FILE}"
 CREDS_TMP=$(mktemp)
 cp "$SECRETS_SRC" "$CREDS_TMP"
 sed -i 's/\r$//' "$CREDS_TMP"
-# Windows checkout path must not survive into the CT.
-sed -i '/^RAY_HIVE=/d' "$CREDS_TMP"
+# Drop leftover ray-hive paths from older secret files.
+sed -i '/^RAY_/d' "$CREDS_TMP"
+sed -i '/^HIVE_PIP_EXTRA_INDEX=/d' "$CREDS_TMP"
+sed -i '/^NINI_SLEEP_TIMEOUT=/d' "$CREDS_TMP"
+sed -i '/^NINI_IDLE_TIMEOUT=/d' "$CREDS_TMP"
+sed -i '/^NINI_NOVEL=/d' "$CREDS_TMP"
 grep -q '^HOST=' "$CREDS_TMP" || echo 'HOST=0.0.0.0' >>"$CREDS_TMP"
+grep -q '^OPENAI_OCR_MODEL=' "$CREDS_TMP" || echo 'OPENAI_OCR_MODEL=gpt-5.4-mini' >>"$CREDS_TMP"
 pct exec "$CTID" -- bash -lc "mkdir -p $(dirname "$ENV_FILE") $(dirname "$APP_ROOT")"
 pct push "$CTID" "$CREDS_TMP" "$ENV_FILE"
 rm -f "$CREDS_TMP"
@@ -152,8 +157,6 @@ pct exec "$CTID" -- env \
   APP_ROOT="$APP_ROOT" \
   APP_USER="$APP_USER" \
   ENV_FILE="$ENV_FILE" \
-  RAY_HIVE_ROOT="$RAY_HIVE_ROOT" \
-  RAY_HIVE_CLONE_URL="$RAY_HIVE_CLONE_URL" \
   bash "${APP_ROOT}/deploy/bootstrap-ct.sh"
 
 if [[ -n "${HA_GROUP:-}" ]]; then

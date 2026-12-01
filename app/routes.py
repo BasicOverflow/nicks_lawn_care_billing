@@ -18,10 +18,9 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi import Path as ApiPath
 from fastapi.responses import Response
 
-from . import billing, chatdata, config, db, emailer, jobs, knowledge, ocr_queue, storage
+from . import billing, config, db, emailer, jobs, knowledge, ocr_queue, storage
 from .schemas import (
     AcceptedJob,
-    ChatRequest,
     CommitJob,
     GenerateBills,
     ClientEmail,
@@ -47,67 +46,21 @@ def _extract_has_rows(extract) -> bool:
 def progress():
     """Current background job, plus how many OCR batches are waiting.
 
-    The UI polls this while a model deploy, OCR pass, chat reply,
-    bill generation, or email send is running. `jobs` lists every one still
-    running or just finished, and the header draws a bar for each.
-    The top-level fields repeat the newest job. `status` is `idle`, `running`,
-    `done`, `error`, or `cancelled`. `detail` holds the result when the job finishes.
+    The UI polls this while an OCR pass, bill generation, or email send is
+    running. `jobs` lists every one still running or just finished, and the
+    header draws a bar for each. The top-level fields repeat the newest job.
+    `status` is `idle`, `running`, `done`, `error`, or `cancelled`. `detail`
+    holds the result when the job finishes.
     """
     return jobs.get()
 
 
 @router.get("/model/status", tags=["model"], response_model=ModelStatus)
 def model_status():
-    """Whether Qwen2.5-VL-3B is answering on ray-hive.
-
-    `id` is always `qwen25-vl-3b`. `up` is true when the route answers a short
-    chat ping (not just `/v1/models`). `base_url` is the OpenAI-style endpoint.
-    """
+    """Whether OpenAI OCR is configured (`OPENAI_API_KEY` present)."""
     import ocr
 
     return ocr.model_status()
-
-
-@router.post("/model/load", tags=["model"], response_model=AcceptedJob)
-def model_load():
-    """Deploy Qwen2.5-VL-3B-Instruct on the Ray cluster.
-
-    Blocks the worker until Serve reports the model ready, then records the
-    result on `GET /api/progress`. Safe to call when the model is already up;
-    the deploy job replaces the previous copy. The container itself does not
-    load model weights.
-    """
-    jid = jobs.new_job("model", "Deploying OCR model…")
-
-    def run():
-        jobs.use(jid)
-        try:
-            import ocr
-
-            jobs.set_progress(percent=20, message="Submitting deploy job…")
-            ocr.ensure_model()
-            jobs.done("Model ready", detail=ocr.model_status())
-        except Exception as e:
-            jobs.fail(str(e))
-
-    threading.Thread(target=run, daemon=True).start()
-    return {"job_id": jid}
-
-
-@router.post("/model/unload", tags=["model"])
-def model_unload():
-    """Shut down the Qwen vision model on ray-hive.
-
-    OCR and chat fail until `POST /api/model/load` brings it back. Stored
-    clients, work, and PDFs are left as they are.
-    """
-    try:
-        import ocr
-
-        ocr.unload_model()
-        return {"ok": True}
-    except Exception as e:
-        raise HTTPException(500, str(e)) from e
 
 
 @router.post("/upload", tags=["uploads"], response_model=UploadAccepted)
@@ -186,7 +139,7 @@ async def upload(
         try:
             import ocr
 
-            jobs.set_progress(percent=5, message="Making sure the model is ready…")
+            jobs.set_progress(percent=5, message="Checking OpenAI OCR…")
             ocr.ensure_model()
             jobs.set_progress(
                 percent=10,
@@ -485,6 +438,21 @@ async def commit_job(
                 extract = json.loads(extract)
         if not extract:
             raise HTTPException(404, "extract missing")
+        titled = knowledge.extract_title_month(extract)
+        if titled and titled != month and not body.confirm_month_mismatch:
+            return {
+                "ok": False,
+                "month_mismatch": True,
+                "selected_month": month,
+                "sheet_month": titled,
+                "message": (
+                    f"Sheet title looks like {titled}, but the billing month is "
+                    f"{month}. Change the month, or confirm to store anyway."
+                ),
+                "written": 0,
+                "lines": 0,
+                "conflicts": [],
+            }
         result = knowledge.confirm_extract(
             conn,
             extract,
@@ -511,42 +479,6 @@ async def confirm_job(
 ):
     """Same as commit. Kept so older clients that post to /confirm still work."""
     return await commit_job(job_id, body)
-
-
-@router.post("/chat", tags=["knowledge"], response_model=AcceptedJob)
-async def chat(body: ChatRequest):
-    """Ask about stored clients, work, and bills, or change them in plain language.
-
-    Reads Postgres and answers with the loaded Qwen model. The model may also
-    update a client, add or delete a work line, or change a price. Those edits
-    are applied before the reply is returned. `detail.answer` is the text.
-    `detail.mutations_applied` lists each change. Send prior turns in `history`
-    without the new message.
-    """
-    question = (body.message or body.question or "").strip()
-    if not question:
-        raise HTTPException(400, "message required")
-    history = [turn.model_dump() for turn in body.history]
-    jid = jobs.new_job("chat", "Thinking…")
-
-    def run():
-        jobs.use(jid)
-        try:
-            with db.connect() as conn:
-                result = chatdata.answer(conn, question, history=history)
-            jobs.done(
-                "Chat reply",
-                detail={
-                    "answer": result["answer"],
-                    "question": question,
-                    "mutations_applied": result.get("mutations_applied") or [],
-                },
-            )
-        except Exception as e:
-            jobs.fail(str(e))
-
-    threading.Thread(target=run, daemon=True).start()
-    return {"job_id": jid}
 
 
 @router.get("/months", tags=["knowledge"])

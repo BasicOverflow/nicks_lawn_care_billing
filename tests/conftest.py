@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import billing, chatdata, db, emailer, jobs, ocr_queue, storage
+from app import billing, db, emailer, jobs, ocr_queue, storage
 from ocr import cancel as ocr_cancel
 from tests.fakes import DB_FUNCS, FakeStorage, FakeStore
 
@@ -27,7 +27,6 @@ def isolate_runtime(monkeypatch):
     monkeypatch.setattr(storage, "ensure_bucket", blobs.ensure_bucket)
     monkeypatch.setattr(billing, "storage", storage)
     monkeypatch.setattr(emailer, "storage", storage)
-    monkeypatch.setattr(chatdata, "storage", storage)
 
     monkeypatch.setattr("app.config.SMTP_HOST", "")
     monkeypatch.setattr("app.config.SMTP_FROM", "")
@@ -49,9 +48,8 @@ def isolate_runtime(monkeypatch):
     monkeypatch.setattr("ocr.extract_sheet", _offline_extract)
     monkeypatch.setattr("ocr.unload_model", lambda: None)
     monkeypatch.setattr("ocr.model_status", lambda live=True: {
-        "id": "qwen25-vl-3b", "up": True, "base_url": "http://fake",
+        "id": "gpt-5.4-mini", "up": True, "base_url": "https://api.openai.com/v1",
     })
-    monkeypatch.setattr("ocr.chat.chat_text", lambda *_a, **_k: '{"reply": "ok", "mutations": []}')
 
     with jobs._lock:
         jobs._jobs.clear()

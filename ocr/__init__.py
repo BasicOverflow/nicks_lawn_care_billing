@@ -1,4 +1,4 @@
-"""Isolated OCR package — knowledge-guided parallel full-image OCR via ray-hive."""
+"""Sheet OCR via OpenAI Responses API (gpt-5.4-mini by default)."""
 
 from __future__ import annotations
 
@@ -6,34 +6,22 @@ import json
 import os
 from pathlib import Path
 
-MODEL_ID = "qwen25-vl-3b"
+from .chat import ocr_model
+
+MODEL_ID = "gpt-5.4-mini"
 MODEL_CFG = {
     "id": MODEL_ID,
-    "hf_name": "Qwen/Qwen2.5-VL-3B-Instruct",
-    "max_input": 3072,
-    "max_output": 4096,
-    "novel": True,
-    "vllm_kwargs": {
-        "trust_remote_code": True,
-        "limit_mm_per_prompt": {"image": 1},
-        "mm_processor_cache_gb": 0,
-        "max_num_seqs": 4,
-        "mm_processor_kwargs": {"max_pixels": 3211264, "min_pixels": 401408},
-    },
-    "prompt_style": "chat_ocr_md",
+    "max_output": 8192,
+    "prompt_style": "responses_ocr",
 }
-
-# How many knowledge names per parallel full-image request
-GUIDED_CHUNK_SIZE = int(os.environ.get("NINI_OCR_CHUNK", "4"))
 
 
 def _ensure_env() -> None:
-    os.environ.setdefault("NINI_NOVEL", "1")
-    os.environ.setdefault("NINI_IMAGE_EDGE", "2800")
     from dotenv import load_dotenv
 
     root = Path(__file__).resolve().parents[1]
     load_dotenv(root / ".env")
+    os.environ.setdefault("NINI_IMAGE_EDGE", "4096")
 
 
 def _load_knowledge_records(sheet_kind: str = "work") -> list[dict]:
@@ -60,14 +48,8 @@ def extract_sheet(
     model_id: str | None = None,
     model_cfg: dict | None = None,
 ) -> dict:
-    """Knowledge-guided OCR: parallel full-image chunks, then a gap pass.
-
-    The first wave asks for a few Postgres clients at a time. A later pass
-    sees the rows already extracted and reads any still-missing names or
-    blank price/date cells from the same photo. ``max_passes`` is unused;
-    the gap loop stops at two rounds.
-    """
-    _ = max_passes
+    """Knowledge-guided OCR: one full-page extract, optional gap pass."""
+    _ = (max_passes, chunk_size, wave_workers)
     _ensure_env()
     from .guided import extract_guided
 
@@ -86,14 +68,13 @@ def extract_sheet(
     cfg = dict(MODEL_CFG)
     if model_cfg:
         cfg.update(model_cfg)
+    mid = model_id or ocr_model()
     obj = extract_guided(
-        model_id or MODEL_ID,
+        mid,
         cfg,
         path,
         knowledge_records=records,
         sheet_kind=sheet_kind,
-        chunk_size=chunk_size or GUIDED_CHUNK_SIZE,
-        wave_workers=wave_workers,
         fx_id=path.stem,
     )
     obj.pop("_guided_meta", None)
@@ -107,7 +88,7 @@ def apply_correction(
 ) -> dict:
     """Apply a plain-English correction to an extract (optional image re-look)."""
     _ensure_env()
-    from .chat import chat_text, chat_with_image
+    from .chat import chat_text, chat_with_image, ocr_model
     from .jsonutil import try_parse_json
 
     prompt = (
@@ -117,9 +98,10 @@ def apply_correction(
         "Return the FULL corrected JSON only (same schema: title, tables, notes, complete). "
         "Do not invent rows. Apply the correction faithfully."
     )
+    mid = ocr_model()
     if image_path and Path(image_path).is_file():
         text = chat_with_image(
-            MODEL_ID,
+            mid,
             Path(image_path),
             prompt,
             max_tokens=int(MODEL_CFG["max_output"]),
@@ -128,7 +110,7 @@ def apply_correction(
         )
     else:
         text = chat_text(
-            MODEL_ID,
+            mid,
             prompt,
             max_tokens=int(MODEL_CFG["max_output"]),
             temperature=0.0,
@@ -144,91 +126,31 @@ def apply_correction(
     return table_json
 
 
-_LIVE_CACHE: dict[str, float | bool] = {"ts": 0.0, "up": False}
-
-
 def model_status(*, live: bool = True) -> dict:
-    """Return {id, up, base_url}. ``up`` needs a short chat ping, not just /v1/models."""
+    """Return {id, up, base_url}. ``up`` is true when OPENAI_API_KEY is set."""
+    _ = live
     _ensure_env()
-    import time
-    import urllib.request
-
-    from .chat import serve_base
-
-    base = serve_base()
-    route_up = False
-    try:
-        with urllib.request.urlopen(f"{base}/{MODEL_ID}/v1/models", timeout=5) as r:
-            route_up = r.status == 200
-    except Exception:
-        route_up = False
-    if not route_up:
-        _LIVE_CACHE["ts"] = 0.0
-        _LIVE_CACHE["up"] = False
-        return {"id": MODEL_ID, "up": False, "base_url": f"{base}/{MODEL_ID}"}
-    if not live:
-        return {"id": MODEL_ID, "up": True, "base_url": f"{base}/{MODEL_ID}"}
-
-    now = time.time()
-    cached = float(_LIVE_CACHE.get("ts") or 0)
-    if now - cached < 8 and "up" in _LIVE_CACHE:
-        up = bool(_LIVE_CACHE["up"])
-    else:
-        from .chat import chat_text
-
-        try:
-            chat_text(
-                MODEL_ID,
-                "Reply with the single word ready.",
-                max_tokens=8,
-                guided_json=False,
-                timeout=20,
-            )
-            up = True
-        except Exception:
-            up = False
-        _LIVE_CACHE["ts"] = now
-        _LIVE_CACHE["up"] = up
-    return {"id": MODEL_ID, "up": up, "base_url": f"{base}/{MODEL_ID}"}
+    mid = ocr_model()
+    key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    return {
+        "id": mid,
+        "up": bool(key),
+        "base_url": "https://api.openai.com/v1",
+    }
 
 
 def load_model() -> None:
-    """Deploy qwen25-vl-3b on ray-hive (blocks until ready)."""
-    from .deploy import deploy_model
-
-    _ensure_env()
-    deploy_model(MODEL_ID, MODEL_CFG)
+    """No local model to deploy; ensure the API key is present."""
+    ensure_model()
 
 
 def ensure_model() -> None:
-    """Load or reload until a short text ping succeeds."""
-    from .chat import chat_text
-
+    """Require OPENAI_API_KEY before OCR."""
     _ensure_env()
-    if model_status().get("up"):
-        try:
-            chat_text(
-                MODEL_ID,
-                "Reply with the single word ready.",
-                max_tokens=8,
-                guided_json=False,
-                timeout=45,
-            )
-            return
-        except Exception as e:
-            print(f"  model ping failed ({e}); reloading", flush=True)
-    load_model()
-    chat_text(
-        MODEL_ID,
-        "Reply with the single word ready.",
-        max_tokens=8,
-        guided_json=False,
-        timeout=45,
-    )
+    if not (os.environ.get("OPENAI_API_KEY") or "").strip():
+        raise RuntimeError("OPENAI_API_KEY is not set")
 
 
 def unload_model() -> None:
-    from .deploy import shutdown_model
-
-    _ensure_env()
-    shutdown_model(MODEL_ID)
+    """No-op: cloud API has nothing to unload."""
+    return

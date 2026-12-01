@@ -1,6 +1,12 @@
 """confirm_extract replace-on-resend, conflicts, and store_work_text."""
 
-from app.knowledge import confirm_extract, pick_editable_job, rebuild_month_from_review, store_work_text
+from app.knowledge import (
+    confirm_extract,
+    job_matches_billing_month,
+    pick_editable_job,
+    rebuild_month_from_review,
+    store_work_text,
+)
 
 
 def _sheet(*rows, columns=None):
@@ -182,6 +188,35 @@ def test_pick_editable_job_prefers_newer_stored_over_old_unsent():
     assert picked["id"] == "sent"
 
 
+def test_pick_editable_job_prefers_title_matching_billing_month():
+    oct_sheet = {
+        "title": "OCTOBER 2026 WORK COMPLETED",
+        "tables": [{"columns": ["CLIENT", "DATE & WORK COMPLETED"], "rows": [["A", "8"]]}],
+    }
+    nov_sheet = {
+        "title": "NOVEMBER 2026 WORK COMPLETED",
+        "tables": [{"columns": ["CLIENT", "DATE & WORK COMPLETED"], "rows": [["B", "2"]]}],
+    }
+    jobs = [
+        {
+            "id": "oct-mistagged",
+            "status": "stored",
+            "month": "2026-11",
+            "updated_at": "2026-11-30T23:00:00",
+            "extract_json": oct_sheet,
+        },
+        {
+            "id": "nov-real",
+            "status": "stored",
+            "month": "2026-11",
+            "updated_at": "2026-11-30T12:00:00",
+            "extract_json": nov_sheet,
+        },
+    ]
+    picked = pick_editable_job(jobs, "2026-11")
+    assert picked["id"] == "nov-real"
+
+
 def test_second_upload_adds_work_without_wiping_first_batch(store):
     store.upsert_client(None, name="SMITH, Mary", mow_price=40, email="m@example.com")
     store.upsert_client(None, name="JONES, Ann", mow_price=30, email="ann@example.com")
@@ -218,3 +253,31 @@ def test_rebuild_from_saved_review_replaces_stale_job_lines(store):
     assert ("Mowing 26", 45.0, "26") in kinds
     assert ("Mowing 15", 45.0, "15") not in kinds
     assert ("Mowing 2", 45.0, "2") not in kinds
+
+
+def test_rebuild_skips_mistagged_other_month_sheet(store):
+    store.upsert_client(None, name="SMITH, Mary", mow_price=40, email="m@example.com")
+    store.upsert_client(None, name="JONES, Ann", mow_price=30, email="a@example.com")
+    nov = {
+        "title": "NOVEMBER 2026 WORK COMPLETED",
+        "tables": [{"columns": ["CLIENT", "DATE & WORK COMPLETED"], "rows": [["SMITH, Mary", "2"]]}],
+    }
+    oct_mistag = {
+        "title": "OCTOBER 2026 WORK COMPLETED",
+        "tables": [{"columns": ["CLIENT", "DATE & WORK COMPLETED"], "rows": [["JONES, Ann", "8"]]}],
+    }
+    store.save_upload_job(store, "nov-job", "stored", "Stored", extract=nov, month="2026-11")
+    store.save_upload_job(
+        store, "oct-wrong", "stored", "Stored", extract=oct_mistag, month="2026-11",
+    )
+    assert job_matches_billing_month(
+        {"month": "2026-11", "extract_json": nov}, "2026-11"
+    )
+    assert not job_matches_billing_month(
+        {"month": "2026-11", "extract_json": oct_mistag}, "2026-11"
+    )
+    result = rebuild_month_from_review(store, "2026-11")
+    assert result["conflicts"] == []
+    names = {row["client_name"] for row in store.work_for_month(store, "2026-11")}
+    assert names == {"SMITH, Mary"}
+    assert "JONES, Ann" not in names
